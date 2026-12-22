@@ -1,0 +1,94 @@
+{
+ "start": 940000,
+ "end": 944999,
+ "cpus": "all",
+ "spdk_sync_bench": [
+  {
+   "wall": 6.155,
+   "cpu": 36.314618,
+   "rss_mb": 22.390625,
+   "tweaks": null,
+   "phases": {}
+  },
+  {
+   "wall": 5.996,
+   "cpu": 33.922989,
+   "rss_mb": 23.0859375,
+   "tweaks": null,
+   "phases": {}
+  },
+  {
+   "wall": 6.889,
+   "cpu": 36.880226,
+   "rss_mb": 25.546875,
+   "tweaks": null,
+   "phases": {}
+  },
+  {
+   "wall": 6.545,
+   "cpu": 37.227374,
+   "rss_mb": 24.2421875,
+   "tweaks": null,
+   "phases": {}
+  },
+  {
+   "wall": 6.388,
+   "cpu": 37.474462,
+   "rss_mb": 23.04296875,
+   "tweaks": null,
+   "phases": {}
+  }
+ ],
+ "sp_sync_bench": [
+  {
+   "wall": 4.507,
+   "cpu": 7.818882,
+   "rss_mb": 108.35546875,
+   "tweaks": 72623.0,
+   "phases": {
+    "receive": 1.289,
+    "spend": 3.201
+   }
+  },
+  {
+   "wall": 5.608,
+   "cpu": 8.457395,
+   "rss_mb": 109.01953125,
+   "tweaks": 72623.0,
+   "phases": {
+    "receive": 1.299,
+    "spend": 4.226
+   }
+  },
+  {
+   "wall": 4.907,
+   "cpu": 9.054568999999999,
+   "rss_mb": 108.98046875,
+   "tweaks": 72623.0,
+   "phases": {
+    "receive": 1.266,
+    "spend": 3.561
+   }
+  },
+  {
+   "wall": 5.106,
+   "cpu": 7.864958,
+   "rss_mb": 108.47265625,
+   "tweaks": 72623.0,
+   "phases": {
+    "receive": 1.274,
+    "spend": 3.764
+   }
+  },
+  {
+   "wall": 6.008,
+   "cpu": 8.043255,
+   "rss_mb": 107.90625,
+   "tweaks": 72623.0,
+   "phases": {
+    "receive": 1.157,
+    "spend": 4.747
+   }
+  }
+ ]
+}

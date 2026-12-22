@@ -8,22 +8,26 @@ interleaves the steps round after round, so that clock and background load drift
 of them alike.
 
 Usage: run.py --setup, run.py --build, then run.py --case <default|labels|threads> [--rounds N] [--cpu N]
+or run.py --case spdk --url <oracle> [--start H] [--end H] [--cpus LIST] [--rounds N]
 """
 
 import argparse
 import io
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / "work"
 SECP = WORK / "secp256k1_spscan"
 OUT = WORK / "steps"
+E2E = WORK / "e2e"
 MAIN_IMPL = "src/modules/silentpayments/main_impl.h"
 
 # 66374a2 only adds the vartime multiplication, 0f20447 is its first caller: undoing that
@@ -104,6 +108,76 @@ def build(name, rev, patch, has_batch):
     shutil.copy2(ROOT / "target/release/spscan-bench", OUT / f"{name}.bin")
 
 
+def build_spdk():
+    """The two scan benches of bwk: its own and the upstream cygnet3/spdk one."""
+    env = dict(os.environ, SPSCAN_SECP_DIR=str(OUT / STEPS[-1][0]), CARGO_TARGET_DIR=str(E2E))
+    env.pop("SPSCAN_NO_BATCH", None)
+    subprocess.run(
+        ["cargo", "build", "--release", "-q", "-p", "bwk-sp"]
+        + ["--features", "instrumentation,bench-spdk"]
+        + ["--bin", "sp_sync_bench", "--bin", "spdk_sync_bench"],
+        check=True,
+        cwd=WORK / "bwk",
+        env=env,
+    )
+
+
+def scan(name, url, start, end, cpus):
+    """One full scan against the oracle: wall time as the bench reports it, CPU time and
+    peak memory of the process."""
+    cmd = [str(E2E / "release" / name), "--url", url, "--start", str(start), "--end", str(end)]
+    if cpus:
+        cmd = ["taskset", "-c", cpus] + cmd
+    with tempfile.TemporaryFile("w+") as out:
+        # The bench saves a file in its working directory.
+        process = subprocess.Popen(cmd, cwd=E2E, stdout=out)
+        _, status, usage = os.wait4(process.pid, 0)
+        process.returncode = os.waitstatus_to_exitcode(status)
+        out.seek(0)
+        text = out.read()
+    assert process.returncode == 0, f"{name} failed: {text}"
+
+    def field(label):
+        found = re.search(rf"^ +{label}: +([0-9.]+)", text, re.M)
+        return float(found.group(1)) if found else None
+
+    assert field("blocks scanned") == end - start + 1, f"{name}: partial scan"
+    phases = dict(re.findall(r"^ +(receive|spend) +([0-9.]+) s", text, re.M))
+    return {
+        "wall": field("elapsed"),
+        "cpu": usage.ru_utime + usage.ru_stime,
+        "rss_mb": usage.ru_maxrss / 1024,
+        "tweaks": field("total tweaks"),
+        "phases": {name: float(secs) for name, secs in phases.items()},
+    }
+
+
+def compare_spdk(url, start, end, cpus, rounds):
+    names = ["spdk_sync_bench", "sp_sync_bench"]
+    # Not kept: fills the caches of the oracle for the range.
+    scan(names[0], url, start, end, cpus)
+    results = {name: [] for name in names}
+    for i in range(rounds):
+        for name in names if i % 2 == 0 else names[::-1]:
+            results[name].append(scan(name, url, start, end, cpus))
+
+    spdk, bwk = (results[name] for name in names)
+    print(f"\n### full scan, blocks {start} to {end}, CPUs {cpus or "all"}, {rounds} rounds\n")
+    print("| | spdk | bwk-sp | spdk / bwk-sp (min..max) |")
+    print("|---|---|---|---|")
+    for label, key in [("wall, s", "wall"), ("CPU, s", "cpu"), ("peak memory, MB", "rss_mb")]:
+        ratios = [a[key] / b[key] for a, b in zip(spdk, bwk)]
+        medians = [statistics.median(run[key] for run in runs) for runs in (spdk, bwk)]
+        print(
+            f"| {label} | {medians[0]:.1f} | {medians[1]:.1f} |"
+            f" {statistics.median(ratios):.2f}x ({min(ratios):.2f}..{max(ratios):.2f}) |"
+        )
+    for phase in ("receive", "spend"):
+        secs = [run["phases"][phase] for run in bwk]
+        print(f"bwk-sp {phase}: {statistics.median(secs):.2f} s ({min(secs):.2f}..{max(secs):.2f})")
+    return {"start": start, "end": end, "cpus": cpus or "all", **results}
+
+
 def sample_blocks(stride):
     """One block in `stride`, taken in size order to keep the size distribution."""
     sizes = sorted(map(int, (ROOT / "block_tweaks.txt").read_text().split()))
@@ -158,10 +232,14 @@ def main():
     parser.add_argument("--cpu", type=int, default=6, help="core of the single thread runs")
     parser.add_argument("--setup", action="store_true", help="check the sources out in work/")
     parser.add_argument("--build", action="store_true", help="build the steps, measure nothing")
-    parser.add_argument("--case", choices=["default", "labels", "threads"], default="default")
+    parser.add_argument("--case", choices=["default", "labels", "threads", "spdk"], default="default")
+    parser.add_argument("--url", help="mainnet Blindbit oracle, for the spdk case")
+    parser.add_argument("--start", type=int, default=940000, help="for the spdk case")
+    parser.add_argument("--end", type=int, default=944999, help="for the spdk case")
+    parser.add_argument("--cpus", help="CPU list of the spdk case, all by default")
     args = parser.parse_args()
 
-    rounds = args.rounds or {"default": 15, "labels": 7, "threads": 8}[args.case]
+    rounds = args.rounds or {"default": 15, "labels": 7, "threads": 8, "spdk": 5}[args.case]
 
     if args.setup:
         setup()
@@ -169,6 +247,17 @@ def main():
     if args.build:
         for step in STEPS:
             build(*step)
+        build_spdk()
+        return
+
+    results_dir = ROOT / "results"
+    results_dir.mkdir(exist_ok=True)
+    if args.case == "spdk":
+        if not args.url:
+            parser.error("--case spdk needs --url")
+        results = compare_spdk(args.url, args.start, args.end, args.cpus, rounds)
+        name = f"spdk-cpus-{args.cpus}.json" if args.cpus else "spdk.json"
+        (results_dir / name).write_text(json.dumps(results, indent=1) + "\n")
         return
 
     names = [step[0] for step in STEPS]
@@ -190,8 +279,6 @@ def main():
         results = measure(path, 0, threads, sample_blocks(1), rounds, args.cpu)
         report(f"bwk-sp path, 2 spend points, {threads} threads", path, results)
     raw = {f"{step} {mode}": ns for (step, mode), ns in results.items()}
-    results_dir = ROOT / "results"
-    results_dir.mkdir(exist_ok=True)
     (results_dir / f"{args.case}.json").write_text(json.dumps(raw, indent=1) + "\n")
 
 

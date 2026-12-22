@@ -1,4 +1,4 @@
-# secp256k1 SP-scan fork: speedup per change, for bwk-sp
+# bwk-sp scan: speedup per change of the secp256k1 fork, and comparison with spdk
 
 2026-12-22, bwk `36cdbcb7`, fork `ba91606`, base `eef27eb` (upstream silentpayments module).
 
@@ -25,6 +25,8 @@ Default wallet, one thread, calls made the way `bwk-sp` can make them at each st
 - Steps 3 and 5 bring most of the gain.
 - Step 1 alone is a loss. It is the API the next steps build on, and it repeats the ECDH for
   each spend point, which step 3 removes.
+- Against upstream spdk, a full mainnet scan takes **1.28x** less time on 20 CPUs and
+  **2.18x** less on 4, for 4.6x and 2.7x less CPU time. See [bwk-sp vs spdk](#bwk-sp-vs-spdk).
 - Step 7 is the smallest gain with a visible cost: about 50 lines of hand-written ecmult for
   2%. On 20 threads its quartiles include 1.00x.
 
@@ -94,15 +96,57 @@ time is wall clock divided by tweaks, blocks being spread over the threads like 
 | 6 tweak inversions | 35457 | 1.084x (1.084..1.085) | 2.02x | 6472 | 1.029x (1.019..1.040) | 1.90x |
 | 7 lockstep | 34761 | 1.020x (1.019..1.021) | 2.05x | 6391 | 1.016x (0.997..1.067) | 1.93x |
 
-## What it means for a scan
-
 The mainnet range 940000 to 957794 holds 677119 tweaks (dust limit 600). At the 20 thread
-rates above, deriving its candidates takes 8.3 s with mainline and 4.3 s with the fork. This
-is a projection. The end-to-end scan was **not measured**: both Blindbit oracles were
-down (LAN one refusing connections, `blindbit.pythcoiner.dev` answering 502). A full scan
-also fetches and matches filters, so its speedup is lower than 1.93x.
+rates above, deriving its candidates takes 8.3 s with mainline and 4.3 s with the fork
+(projection). A full scan also fetches and matches filters, so it gains less.
 
-## Method
+## bwk-sp vs spdk
+
+Full scans against a mainnet Blindbit oracle on the local network (1 Gb/s, 0.2 ms), blocks
+940000 to 944999, 72623 tweaks, dust limit 600. Medians of 5 rounds, ratios are taken
+within a round, min and max in brackets.
+
+| | spdk | bwk-sp | spdk / bwk-sp |
+|---|---|---|---|
+| **20 CPUs** | | | |
+| wall time | 6.4 s | 5.1 s | **1.28x** (1.06..1.40) |
+| CPU time | 36.9 s | 8.0 s | **4.64x** (4.01..4.73) |
+| peak memory | 23 MB | 109 MB | 0.21x (0.21..0.23) |
+| **4 CPUs** (2 P-cores) | | | |
+| wall time | 7.6 s | 3.6 s | **2.18x** (1.95..2.28) |
+| CPU time | 18.7 s | 6.8 s | **2.74x** (2.71..2.75) |
+| peak memory | 23 MB | 32 MB | 0.71x (0.70..0.72) |
+
+bwk-sp scans in two passes:
+
+| | 20 CPUs | 4 CPUs |
+|---|---|---|
+| receive: tweaks, new outputs filter, candidates | 1.27 s (1.16..1.30) | 1.60 s (1.59..1.62) |
+| spend: spent outputs filter | 3.76 s (3.20..4.75) | 1.95 s (1.79..2.10) |
+
+- **The spend pass limits bwk-sp, and it is slower with more CPUs.** bwk-sp opens 12
+  connections per CPU, 240 here and 48 on 4 CPUs. The oracle serves about 2000 to 2700
+  filters per second whatever the concurrency, and at 240 connections 1 reply in 100 takes
+  about 500 ms. The spend pass consumes the filters in height order, so a late one holds the
+  others back, while the receive pass takes them in any order. This explanation fits the
+  timings but was not isolated. A lower concurrency for the spend pass is worth a try.
+- **A wallet without coins skips the spend pass.** The bench plants a fake coin to force it.
+  The receive pass alone is about 5x faster than the spdk scan on both setups. spdk always
+  downloads the spent filters.
+- **The gap is wider than the 2x of the fork.** The rest comes from the scanner: bwk-sp
+  spreads whole blocks over the threads, spdk processes them one by one and spreads the tweaks
+  of each.
+- **bwk-sp uses more memory**, which grows with its connections.
+- **A slow link hides the difference.** Over a 90 ms link, on 500 to 1000 blocks, both took
+  about the same time, 1.6 to 4 s, bwk-sp still using about 3x less CPU.
+
+spdk is `cygnet3/spdk` at `8394a0cf`, with its default features, so multi-threaded (`rayon`),
+mainline secp256k1 and 200 requests in flight. Both use the benches of bwk, `spdk_sync_bench`
+and `sp_sync_bench`, with the same watch-only keys. A first scan, not counted, fills the caches
+of the oracle, then the order alternates every round. Wall time is the one of the scan, CPU
+time and memory are those of the process. The oracle also runs other services.
+
+## Method of the fork measures
 
 - One binary per step, same Rust code, only the C sources of the fork change.
 - Baseline: `calculate_ecdh_shared_secret` and `get_spks_from_shared_secret`, the mainline
@@ -124,4 +168,7 @@ also fetches and matches filters, so its speedup is lower than 1.93x.
 - The machine was not idle, a VM was running. Trust the ratios more than the absolute times,
   and the 20 thread ratios less than the single thread ones.
 - One CPU only: i7-13700H (single thread runs pinned to a P-core), x86_64, gcc 14.2.0,
-  rustc 1.88.0, governor `powersave`, turbo on. The lockstep in particular may behave differently on ARM.
+  rustc 1.88.0, governor `powersave`, turbo on. The lockstep in particular may behave
+  differently on ARM.
+- One oracle only for the spdk comparison, and it limits the scans: another one may give
+  another ratio.
