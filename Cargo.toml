@@ -1,0 +1,15 @@
+[package]
+name = "spscan-bench"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# work/ holds the pinned checkouts, run.py --setup creates it.
+[workspace]
+exclude = ["work"]
+
+[dependencies]
+bwk-sp = { path = "work/bwk/sp" }
+bwk-address = { path = "work/bwk/address" }
+bitcoin_hashes = "0.13.0"

@@ -1,0 +1,92 @@
+diff --git a/secp256k1_spscan-sys/build.rs b/secp256k1_spscan-sys/build.rs
+index 77c2be5a..22e34186 100644
+--- a/secp256k1_spscan-sys/build.rs
++++ b/secp256k1_spscan-sys/build.rs
+@@ -24,14 +24,31 @@ fn main() {
+     println!("cargo:rerun-if-changed=spscan_ffi.c");
+     println!("cargo:rerun-if-changed=build.rs");
+ 
+-    init_secp256k1_submodule();
++    println!("cargo:rerun-if-env-changed=SPSCAN_SECP_DIR");
++    println!("cargo:rerun-if-env-changed=SPSCAN_NO_BATCH");
++
++    // Bench only: build another revision of the fork, exported outside the submodule.
++    let secp = match env::var("SPSCAN_SECP_DIR") {
++        Ok(dir) => {
++            println!("cargo:rerun-if-changed={dir}");
++            dir
++        }
++        Err(_) => {
++            init_secp256k1_submodule();
++            "depend/secp256k1".to_string()
++        }
++    };
+ 
+     let mut base_config = cc::Build::new();
++    // Bench only: revisions older than the batch entry point, the shim loops instead.
++    if env::var_os("SPSCAN_NO_BATCH").is_some() {
++        base_config.define("SPSCAN_NO_BATCH", None);
++    }
+     base_config
+-        .include("depend/secp256k1/")
+-        .include("depend/secp256k1/include")
+-        .include("depend/secp256k1/src")
+-        .include("depend/secp256k1/src/modules/silentpayments")
++        .include(&secp)
++        .include(format!("{secp}/include"))
++        .include(format!("{secp}/src"))
++        .include(format!("{secp}/src/modules/silentpayments"))
+         .flag_if_supported("-Wno-unused-function")
+         .flag_if_supported("-Wno-unused-parameter")
+         .define("SECP256K1_API", Some("extern"))
+@@ -56,9 +73,9 @@ fn main() {
+ 
+     // libsecp + the byte-FFI shim.
+     base_config
+-        .file("depend/secp256k1/src/precomputed_ecmult_gen.c")
+-        .file("depend/secp256k1/src/precomputed_ecmult.c")
+-        .file("depend/secp256k1/src/secp256k1.c")
++        .file(format!("{secp}/src/precomputed_ecmult_gen.c"))
++        .file(format!("{secp}/src/precomputed_ecmult.c"))
++        .file(format!("{secp}/src/secp256k1.c"))
+         .file("spscan_ffi.c");
+ 
+     if base_config.try_compile("libsecp256k1_spscan.a").is_err() {
+diff --git a/secp256k1_spscan-sys/spscan_ffi.c b/secp256k1_spscan-sys/spscan_ffi.c
+index 2637aaed..43abeba8 100644
+--- a/secp256k1_spscan-sys/spscan_ffi.c
++++ b/secp256k1_spscan-sys/spscan_ffi.c
+@@ -8,6 +8,33 @@
+ #include "secp256k1_extrakeys.h"
+ #include "secp256k1_silentpayments.h"
+ 
++#ifdef SPSCAN_NO_BATCH
++/* Bench only: the batch entry point, for the revisions that predate it. Same body
++ * as the revision that introduces it, one per-tweak kernel call per tweak. */
++static int secp256k1_silentpayments_recipient_scan_lightclient_spend_points_batch(
++    const secp256k1_context *ctx,
++    secp256k1_xonly_pubkey *out_xonly,
++    size_t *n_out,
++    const secp256k1_pubkey *tweaks,
++    size_t n_tweaks,
++    const unsigned char *scan_key32,
++    const secp256k1_pubkey *spend_points,
++    size_t n_spend_points
++) {
++    size_t t;
++    for (t = 0; t < n_tweaks; t++) {
++        size_t n_candidates = n_spend_points;
++        if (!secp256k1_silentpayments_recipient_scan_lightclient_spend_points(
++                ctx, &out_xonly[t * n_spend_points], &n_candidates, &tweaks[t],
++                scan_key32, spend_points, n_spend_points)) {
++            return 0;
++        }
++    }
++    *n_out = n_tweaks * n_spend_points;
++    return 1;
++}
++#endif
++
+ /* Parse n 33-byte compressed pubkeys into the out array. Returns 1 on
+  * success, 0 if any pubkey is malformed. */
+ static int spscan_parse_pubkeys(
